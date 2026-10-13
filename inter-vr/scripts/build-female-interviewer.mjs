@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { buildReferenceHair } from "./reference-hair-strands.mjs";
 import { referenceSkin } from "./reference-skin.mjs";
 import { loadReferencePhoto } from "./reference-photo.mjs";
+import { fitReferenceEyes } from "./reference-face-fit.mjs";
 
 const argument = (name) => process.argv[process.argv.indexOf(name) + 1];
 if (!process.argv.includes("--tools") || !process.argv.includes("--reference")) {
@@ -53,19 +54,20 @@ function sculpt([x, y, z]) {
   const corners = gaussian(Math.abs(x), 0.029, 0.01) * gaussian(y, 1.577, 0.014) * front;
   const eye = gaussian(Math.abs(x), 0.034, 0.025) * gaussian(y, 1.651, 0.024) * front;
   const eyeOpening = gaussian(y, 1.659, 0.006) * 0.0009 - gaussian(y, 1.643, 0.006) * 0.00035;
-  return [x * (1 - jaw * face * 0.055 - mouth * 0.11 - nose * 0.09)
-      + Math.tanh(x / 0.018) * (cheek * face * 0.0038 + eye * 0.001),
-    y + corners * 0.0022 + upperLip * 0.001 - lowerLip * 0.0012 + eye * eyeOpening,
-    z - nose * 0.0055 + cheek * face * 0.0022 + lowerLip * 0.003 + upperLip * 0.002];
+  const eyeFit = fitReferenceEyes([x, y, z]);
+  return [eyeFit[0] - x * (jaw * face * 0.055 + mouth * 0.11 + nose * 0.09)
+      + Math.tanh(x / 0.018) * cheek * face * 0.0038,
+    eyeFit[1] + corners * 0.0022 + upperLip * 0.001 - lowerLip * 0.0012 + eye * eyeOpening,
+    eyeFit[2] - nose * 0.0055 + cheek * face * 0.0022 + lowerLip * 0.003 + upperLip * 0.002];
 }
-function normalTransform(point, matrix, inverse) {
+function normalTransform(point, matrix, inverse, deform) {
   const origin = vec3.transformMat4([], point, matrix);
   const jacobian = new Float64Array(9);
   const step = 0.0001;
   for (let axis = 0; axis < 3; axis++) {
     const before = [...origin], after = [...origin];
     before[axis] -= step; after[axis] += step;
-    const a = sculpt(before), b = sculpt(after);
+    const a = deform(before), b = deform(after);
     for (let c = 0; c < 3; c++) jacobian[axis * 3 + c] = (b[c] - a[c]) / (2 * step);
   }
   const local = mat3.multiply(mat3.create(), mat3.fromMat4(mat3.create(), inverse),
@@ -94,25 +96,21 @@ for (const node of root.listNodes()) {
   const mesh = node.getMesh();
   if (!mesh || !node.getSkin() || /ponytail|casualsuit/.test(node.getName())) continue;
   for (const primitive of mesh.listPrimitives()) {
-    if (mesh.getName() === "high-poly") {
-      const matrices = vertexMatrices(node, primitive), positions = primitive.getAttribute("POSITION");
-      const uv = Array.from({ length: positions.getCount() }, (_, i) =>
-        photo.eyeUv(vec3.transformMat4([], positions.getElement(i, []), matrices[i].matrix)));
-      primitive.getAttribute("TEXCOORD_0").setArray(new Float32Array(uv.flat())).setNormalized(false);
-      const eyeTexture = document.createTexture("Bella.reference_eye_detail").setMimeType("image/webp").setImage(photo.eyeTexture);
-      primitive.getMaterial().setBaseColorTexture(eyeTexture).setBaseColorFactor([1, 1, 1, 1]).setAlphaMode("OPAQUE")
-        .setExtension("KHR_materials_unlit", unlit.createUnlit());
-      // Keep spherical geometry and authored gaze shapes. Iris registration
-      // uses each eye's own neutral centre, independent of the face/hair warp.
-      continue;
-    }
     if (/eyelashes/.test(node.getName())) {
       primitive.getMaterial().setBaseColorFactor([0.025, 0.017, 0.01, 1]).setRoughnessFactor(0.85);
     }
     const positions = primitive.getAttribute("POSITION");
     const matrices = vertexMatrices(node, primitive);
     const original = Array.from({ length: positions.getCount() }, (_, i) => positions.getElement(i, []));
-    const edited = original.map((point, i) => vec3.transformMat4([], sculpt(vec3.transformMat4([], point, matrices[i].matrix)), matrices[i].inverse));
+    const deform = mesh.getName() === "high-poly" ? fitReferenceEyes : sculpt;
+    const edited = original.map((point, i) => vec3.transformMat4([], deform(vec3.transformMat4([], point, matrices[i].matrix)), matrices[i].inverse));
+    if (mesh.getName() === "high-poly") {
+      const uv = edited.map((point, i) => photo.uv(vec3.transformMat4([], point, matrices[i].matrix)));
+      primitive.getAttribute("TEXCOORD_0").setArray(new Float32Array(uv.flat())).setNormalized(false);
+      const eyeTexture = document.createTexture("Bella.reference_eye_detail").setMimeType("image/webp").setImage(photo.eyeTexture);
+      primitive.getMaterial().setBaseColorTexture(eyeTexture).setBaseColorFactor([1, 1, 1, 1]).setAlphaMode("OPAQUE")
+        .setExtension("KHR_materials_unlit", unlit.createUnlit());
+    }
     if (mesh.getName() === "base") {
       faceSurface = {
         positions: edited.map((point, i) => vec3.transformMat4([], point, matrices[i].matrix)),
@@ -124,7 +122,7 @@ for (const node of root.listNodes()) {
     const normals = primitive.getAttribute("NORMAL");
     const originalNormals = Array.from({ length: normals.getCount() }, (_, i) => normals.getElement(i, []));
     const editedNormals = originalNormals.map((normal, i) => vec3.normalize([], vec3.transformMat3([], normal,
-      normalTransform(original[i], matrices[i].matrix, matrices[i].inverse))));
+      normalTransform(original[i], matrices[i].matrix, matrices[i].inverse, deform))));
     normals.setArray(new Float32Array(editedNormals.flat())).setNormalized(false);
     for (const target of primitive.listTargets()) {
       const deltas = target.getAttribute("POSITION");
@@ -135,13 +133,13 @@ for (const node of root.listNodes()) {
       for (let i = 0; i < deltas.getCount(); i++) {
         const delta = deltas.getElement(i, []);
         const absolute = original[i].map((value, c) => value + delta[c]);
-        const posed = vec3.transformMat4([], sculpt(vec3.transformMat4([], absolute, matrices[i].matrix)), matrices[i].inverse);
+        const posed = vec3.transformMat4([], deform(vec3.transformMat4([], absolute, matrices[i].matrix)), matrices[i].inverse);
         for (let c = 0; c < 3; c++) values[i * 3 + c] = posed[c] - edited[i][c];
         if (normalDeltas) {
           const deltaNormal = normalDeltas.getElement(i, []);
           const absoluteNormal = originalNormals[i].map((value, c) => value + deltaNormal[c]);
           const mapped = vec3.normalize([], vec3.transformMat3([], absoluteNormal,
-            normalTransform(absolute, matrices[i].matrix, matrices[i].inverse)));
+            normalTransform(absolute, matrices[i].matrix, matrices[i].inverse, deform)));
           for (let c = 0; c < 3; c++) normalValues[i * 3 + c] = mapped[c] - editedNormals[i][c];
         }
       }

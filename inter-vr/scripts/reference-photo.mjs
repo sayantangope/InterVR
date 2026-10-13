@@ -64,12 +64,12 @@ export async function loadReferencePhoto(path, sharp) {
     const p = personPixel(pixel(point)), original = samplePixel(p);
     for (const [cx, cy] of [[480, 440], [641, 430]]) {
       const centreX = cx * info.width / 1122, centreY = cy * info.height / 1402;
-      const rx = 45 * info.width / 1122, ry = 18 * info.height / 1402;
+      const rx = 35 * info.width / 1122, ry = 16 * info.height / 1402;
       const distance = ((p[0] - centreX) / rx) ** 2 + ((p[1] - centreY) / ry) ** 2;
       if (distance > 1.3) continue;
       // Eyeballs carry the reference's irises. Skin UVs underneath a closing
       // lid must contain eyelid skin, otherwise a blink leaves a painted eye.
-      const upper = samplePixel([p[0], centreY - 16 * info.height / 1402]);
+      const upper = samplePixel([p[0], centreY - 26 * info.height / 1402]);
       const lower = samplePixel([p[0], centreY + 34 * info.height / 1402]);
       const t = Math.max(0, Math.min(1, (p[1] - centreY + ry) / (2 * ry)));
       const lidFeather = Math.max(0, Math.min(1, (p[1] - centreY + 17 * info.height / 1402) / (5 * info.height / 1402)));
